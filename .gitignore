@@ -1,0 +1,5 @@
+build/
+*.o
+*.out
+*.tar.gz
+.DS_Store

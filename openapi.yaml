@@ -1,0 +1,250 @@
+openapi: 3.0.3
+info:
+  title: Linux Node Process Monitor API
+  version: 1.0.0
+  description: >
+    HTTP API for reading Linux host processes from /proc, filtering by state or
+    start time, and inspecting a single PID.
+servers:
+  - url: http://localhost:8080
+    description: >
+      Local access URL. The daemon listens on 0.0.0.0:8080. Paths are exact;
+      a trailing slash is not served.
+
+paths:
+  /v1/processes:
+    get:
+      summary: List host processes
+      description: >
+        Returns processes from /proc, optionally filtered by state and start time.
+      operationId: listProcesses
+      parameters:
+        - name: state
+          in: query
+          required: false
+          description: >
+            State name (running, sleeping, disk-sleep, stopped, tracing-stop,
+            zombie, dead, idle, unknown) or single-letter code (R, S, D, T, t,
+            Z, X, I). Names and codes are case-insensitive except T (stopped)
+            versus t (tracing-stop), which must match exactly. Unrecognized
+            values return 200 with an empty list, not 400.
+          schema:
+            type: string
+            example: running
+        - name: started_after
+          in: query
+          required: false
+          description: >
+            Minimum process start time as Unix epoch seconds (inclusive).
+            Processes with start_time 0 (conversion failed) are excluded when
+            this value is greater than 0.
+          schema:
+            type: integer
+            format: int64
+            example: 1735689600
+        - name: started_before
+          in: query
+          required: false
+          description: >
+            Maximum process start time as Unix epoch seconds (inclusive).
+          schema:
+            type: integer
+            format: int64
+            example: 1735776000
+      responses:
+        '200':
+          description: Matching processes returned (count may be 0)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessListResponse'
+              examples:
+                filteredProcesses:
+                  summary: Running process example
+                  value:
+                    count: 1
+                    processes:
+                      - pid: 142
+                        ppid: 1
+                        name: nginx
+                        state: running
+                        state_code: R
+                        start_time: 1735690120
+                        rss_kb: 18432
+        '400':
+          description: started_after or started_before is not a valid integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidStartedAfter:
+                  summary: Bad started_after value
+                  value:
+                    error: invalid started_after timestamp
+                invalidStartedBefore:
+                  summary: Bad started_before value
+                  value:
+                    error: invalid started_before timestamp
+
+  /v1/processes/{pid}:
+    get:
+      summary: Get process details by PID
+      description: >
+        Returns process status, memory, start time, thread count, and command
+        line for one PID.
+      operationId: getProcessById
+      parameters:
+        - name: pid
+          in: path
+          required: true
+          description: Positive 32-bit process ID on the host (1–2147483647)
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 2147483647
+            example: 142
+      responses:
+        '200':
+          description: Process details returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessDetail'
+              examples:
+                processDetail:
+                  summary: Single process example
+                  value:
+                    pid: 142
+                    ppid: 1
+                    name: nginx
+                    state: running
+                    state_code: R
+                    start_time: 1735690120
+                    rss_kb: 18432
+                    threads: 4
+                    cmdline: "nginx: master process /usr/sbin/nginx -g daemon off;"
+        '400':
+          description: PID is not an integer in 1–2147483647
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidPid:
+                  summary: Invalid PID format
+                  value:
+                    error: invalid pid
+        '404':
+          description: No active process found for this PID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                notFound:
+                  summary: PID not found
+                  value:
+                    error: process not found
+
+components:
+  schemas:
+    ProcessSummary:
+      type: object
+      required:
+        - pid
+        - ppid
+        - name
+        - state
+        - state_code
+        - start_time
+        - rss_kb
+      properties:
+        pid:
+          type: integer
+          description: Process ID
+          example: 142
+        ppid:
+          type: integer
+          description: Parent process ID
+          example: 1
+        name:
+          type: string
+          description: Process name from /proc/[pid]/stat
+          example: nginx
+        state:
+          type: string
+          description: Normalized process state name
+          enum:
+            - running
+            - sleeping
+            - disk-sleep
+            - stopped
+            - tracing-stop
+            - zombie
+            - dead
+            - idle
+            - unknown
+          example: running
+        state_code:
+          type: string
+          description: Single-letter state code from /proc/[pid]/stat
+          example: R
+        start_time:
+          type: integer
+          format: int64
+          description: >
+            Process start time in Unix epoch seconds. 0 when boot/uptime
+            conversion fails.
+          example: 1735690120
+        rss_kb:
+          type: integer
+          description: Resident memory size in KiB (0 when VmRSS is unavailable)
+          example: 18432
+
+    ProcessDetail:
+      allOf:
+        - $ref: '#/components/schemas/ProcessSummary'
+        - type: object
+          required:
+            - threads
+            - cmdline
+          properties:
+            threads:
+              type: integer
+              minimum: 1
+              description: >
+                Thread count from /proc/[pid]/stat (num_threads), floored at 1
+              example: 4
+            cmdline:
+              type: string
+              description: >
+                Command line from /proc/[pid]/cmdline. When empty (typical for
+                kernel threads), the API returns [name] using the process comm.
+              example: "nginx: master process /usr/sbin/nginx -g daemon off;"
+
+    ProcessListResponse:
+      type: object
+      required:
+        - count
+        - processes
+      properties:
+        count:
+          type: integer
+          description: Number of processes in the returned list
+          example: 1
+        processes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProcessSummary'
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          description: Short error message
+          example: process not found
